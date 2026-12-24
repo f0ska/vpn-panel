@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +21,15 @@ import (
 // The test binary doubles as the real helper process. Links are files in a
 // directory, because creating WireGuard links needs privileges.
 const (
-	linksVariable     = "WIREGUARD_TEST_LINKS"
-	upTimeoutVariable = "WIREGUARD_TEST_UP_TIMEOUT"
+	linksVariable          = "WIREGUARD_TEST_LINKS"
+	configurationsVariable = "WIREGUARD_TEST_CONFIGURATIONS"
+	upTimeoutVariable      = "WIREGUARD_TEST_UP_TIMEOUT"
+)
+
+// WG0 and WG1 are configured on every test host.
+const (
+	WG0 Interface = "wg0"
+	WG1 Interface = "wg1"
 )
 
 func TestMain(m *testing.M) {
@@ -30,7 +38,7 @@ func TestMain(m *testing.M) {
 		if value, err := time.ParseDuration(os.Getenv(upTimeoutVariable)); err == nil {
 			upTimeout = value
 		}
-		h := &helper{lookup: directoryLinks(dir), upTimeout: upTimeout}
+		h := &helper{configurations: os.Getenv(configurationsVariable), lookup: directoryLinks(dir), upTimeout: upTimeout}
 		os.Exit(h.serve(os.Stdin, os.Stdout))
 	}
 	os.Exit(m.Run())
@@ -39,8 +47,13 @@ func TestMain(m *testing.M) {
 func directoryLinks(dir string) linkLookup {
 	return func() (map[Interface]int, error) {
 		links := map[Interface]int{}
-		for _, name := range interfaces {
-			data, err := os.ReadFile(filepath.Join(dir, string(name)))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := Interface(entry.Name())
+			data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -85,12 +98,13 @@ type host struct {
 func newHost(t *testing.T) *host {
 	t.Helper()
 	h := &host{t: t, state: t.TempDir()}
-	for _, dir := range []string{"links", "bin"} {
+	for _, dir := range []string{"links", "bin", "configurations"} {
 		if err := os.Mkdir(filepath.Join(h.state, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	h.write("index", "100")
+	h.configure(WG0, WG1)
 	h.command("wg-quick", strings.ReplaceAll(fakeWgQuick, "STATE", h.state))
 	t.Setenv("PATH", filepath.Join(h.state, "bin")+":"+os.Getenv("PATH"))
 	return h
@@ -100,6 +114,14 @@ func (h *host) write(name, content string) {
 	h.t.Helper()
 	if err := os.WriteFile(filepath.Join(h.state, name), []byte(content), 0o644); err != nil {
 		h.t.Fatal(err)
+	}
+}
+
+// configure adds configurations.
+func (h *host) configure(names ...Interface) {
+	h.t.Helper()
+	for _, name := range names {
+		h.write("configurations/"+string(name)+".conf", "")
 	}
 }
 
@@ -141,7 +163,7 @@ func (h *host) requireLinks(want map[Interface]int) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if len(links) != len(want) || links[WG0] != want[WG0] || links[WG1] != want[WG1] {
+	if !maps.Equal(links, want) {
 		h.t.Errorf("links = %v, want %v", links, want)
 	}
 }
@@ -159,7 +181,8 @@ func (h *host) waitFor(name string) {
 
 func (h *host) helperCommand() *exec.Cmd {
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), linksVariable+"="+filepath.Join(h.state, "links"))
+	cmd.Env = append(os.Environ(), linksVariable+"="+filepath.Join(h.state, "links"),
+		configurationsVariable+"="+filepath.Join(h.state, "configurations"))
 	return cmd
 }
 
@@ -190,6 +213,58 @@ func requireConflict(t *testing.T, err error, name Interface) {
 	var conflict *ConflictError
 	if !errors.As(err, &conflict) || conflict.Interface != name {
 		t.Errorf("error = %v, want conflict on %s", err, name)
+	}
+}
+
+func TestConfigurationsDetermineInterfaces(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare         func(t *testing.T, directory string)
+		managed, unused []Interface
+	}{
+		"names": {func(t *testing.T, directory string) {
+			for _, file := range []string{
+				"a_=+.-Z89012345.conf", "wg0.conf", "0xvpn.conf", // Accepted; the first has 15 characters.
+				"a_=+.-Z890123456.conf", "with space.conf", "ключ.conf", "wg$.conf", ".conf",
+				"..conf", "...conf", "all.conf", "default.conf", "interfaces.conf", "0.conf", "42.conf",
+				"+5.conf", "0x1F.conf", "0o17.conf", "0b11.conf",
+				"-.conf", "-wg.conf", "wg1", "wg1.conf.bak", "wg1.CONF",
+			} {
+				if err := os.WriteFile(filepath.Join(directory, file), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []Interface{"0xvpn", "a_=+.-Z89012345", "wg0"}, nil},
+		"types": {func(t *testing.T, directory string) {
+			path := func(name string) string { return filepath.Join(directory, name) }
+			// Without permissions, so opening a configuration would fail.
+			if err := errors.Join(os.WriteFile(path("regular.conf"), nil, 0),
+				os.Symlink("regular.conf", path("link.conf")),
+				os.Symlink("missing", path("dangling.conf")),
+				os.Mkdir(path("directory.conf"), 0o755),
+				os.Symlink("directory.conf", path("dirlink.conf")),
+				syscall.Mkfifo(path("fifo.conf"), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}, []Interface{"link", "regular"}, nil},
+		"order and limit": {func(t *testing.T, directory string) {
+			for _, name := range []string{"Zulu", "beta", "alpha", "Beta", "zebra"} {
+				if err := os.WriteFile(filepath.Join(directory, name+".conf"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []Interface{"alpha", "Beta", "beta"}, []Interface{"zebra", "Zulu"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			directory := t.TempDir()
+			tc.prepare(t, directory)
+			cmd := h.helperCommand()
+			cmd.Env = append(cmd.Env, configurationsVariable+"="+directory)
+			c := h.startCommand(cmd)
+			if !slices.Equal(c.Managed(), tc.managed) || !slices.Equal(c.Unused(), tc.unused) {
+				t.Errorf("managed %q, unused %q, want %q, %q", c.Managed(), c.Unused(), tc.managed, tc.unused)
+			}
+		})
 	}
 }
 
@@ -251,6 +326,19 @@ func TestForeignLinkIsNeverTouched(t *testing.T) {
 		c.Close()
 		h.requireCalls("up:wg0")
 		h.requireLinks(map[Interface]int{WG0: 7})
+	})
+	t.Run("beyond the limit is no conflict", func(t *testing.T) {
+		h := newHost(t)
+		h.configure("wg2", "wg3")
+		h.addForeignLink("wg3", "7")
+		c := h.start()
+		h.activate(c, WG0)
+		if conflicts, err := c.Conflicts(); err != nil || len(conflicts) != 0 {
+			t.Errorf("Conflicts() = %v, %v", conflicts, err)
+		}
+		c.Close()
+		h.requireCalls("up:wg0", "down:wg0")
+		h.requireLinks(map[Interface]int{"wg3": 7})
 	})
 	const raise = "echo 7 > \"$state/links/wg0\"; "
 	for name, script := range map[string]string{
@@ -451,9 +539,12 @@ func TestCleanupWithoutClient(t *testing.T) {
 
 func TestHelperRejectsOtherRequests(t *testing.T) {
 	h := newHost(t)
+	h.configure("wg2", "wg3")
 	r := h.startRaw()
+	h.configure("added") // The first in the order, but the list is read once.
 	for _, line := range []string{
-		`{"op":"activate","interface":"wg2"}`,
+		`{"op":"activate","interface":"wg3"}`, // Configured, but beyond the limit.
+		`{"op":"activate","interface":"added"}`,
 		`{"op":"activate","interface":"../wg0"}`,
 		`{"op":"activate"}`,
 		`{"op":"down","interface":"wg0"}`,
@@ -486,6 +577,7 @@ func TestKeysNeverLeaveHelper(t *testing.T) {
 			h := newHost(t)
 			fail := "cat <<'END' >&2\n" + tc.output + "\nEND\ncat \"$state/message\"\nexit 1"
 			h.write("message", tc.output)
+			h.write("configurations/wg0.conf", "[Interface]\nPrivateKey = "+key+"\n")
 			h.on("up", WG0, fail)
 			h.on("down", WG1, fail)
 			r := h.startRaw()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"vpn-panel/internal/wireguard"
@@ -21,6 +22,8 @@ const (
 
 // vpnPart is the WireGuard side of the session.
 type vpnPart struct {
+	// managed holds the interfaces to use, at least one; it never changes.
+	managed []Interface
 	// active is the own interface that is up. status describes it, or the last
 	// attempt if there is none; it is never VPNActivating.
 	active Interface
@@ -76,8 +79,9 @@ type facts struct {
 	dnsError  string
 }
 
-func newVPNPart() vpnPart {
+func newVPNPart(managed []Interface) vpnPart {
 	return vpnPart{
+		managed:  managed,
 		retry:    newRetry(vpnRetryInitial, vpnRetryLimit),
 		failed:   map[Interface]bool{},
 		checkAt:  newAlarm(),
@@ -85,11 +89,17 @@ func newVPNPart() vpnPart {
 	}
 }
 
-func other(name Interface) Interface {
-	if name == WG0 {
-		return WG1
+func (s *Session) logUnused() {
+	unused := s.wg.Unused()
+	if len(unused) == 0 {
+		return
 	}
-	return WG0
+	names := make([]string, len(unused))
+	for i, name := range unused {
+		names[i] = string(name)
+	}
+	s.log(SourceWG, LevelWarn, fmt.Sprintf("Конфігурації понад ліміт (%d) не використовуються: %s",
+		len(s.vpn.managed), strings.Join(names, ", ")))
 }
 
 // working reports whether the tunnel may start.
@@ -103,15 +113,26 @@ func (v *vpnPart) stopObserving() {
 	v.checkAt.clear()
 }
 
-// automaticTarget is the interface other than the last one that failed.
+// automaticTarget is the next interface in circular order after the last failed
+// or else the active one. Those that have not failed go first.
 func (v *vpnPart) automaticTarget() Interface {
-	switch {
-	case v.lastFailed != "":
-		return other(v.lastFailed)
-	case v.active != "":
-		return other(v.active)
+	previous := v.lastFailed
+	if previous == "" {
+		previous = v.active
 	}
-	return WG0
+	// Without a previous interface the index is -1 and the first one is next.
+	next := slices.Index(v.managed, previous) + 1
+	for i := range v.managed {
+		if name := v.managed[(next+i)%len(v.managed)]; !v.failed[name] {
+			return name
+		}
+	}
+	return v.managed[next%len(v.managed)]
+}
+
+// allFailed reports whether every interface failed since the last successful check.
+func (v *vpnPart) allFailed() bool {
+	return !slices.ContainsFunc(v.managed, func(name Interface) bool { return !v.failed[name] })
 }
 
 func (s *Session) requestSwitch(target Interface) {
@@ -336,8 +357,8 @@ func (s *Session) missFirstVPNCheck() {
 	s.failVPN(s.vpn.active, running, reason)
 }
 
-// failVPN records the failure of an interface and schedules the switch to the
-// other one.
+// failVPN records the failure of an interface and schedules the next attempt:
+// at once while another interface is left to try, otherwise after a countdown.
 func (s *Session) failVPN(name Interface, failed attempt, reason string) {
 	v := &s.vpn
 	s.log(SourceWG, LevelError, fmt.Sprintf("Відмова %s: %s", name, reason))
@@ -351,8 +372,9 @@ func (s *Session) failVPN(name Interface, failed attempt, reason string) {
 
 	v.retry.attemptFailed(failed)
 	switch {
-	case v.retry.pending():
-	case v.failed[other(name)]:
+	case v.retry.scheduledByCountdown():
+	case v.allFailed():
+		v.retry.cancel() // An attempt can be due from when some had not failed.
 		s.beginVPNCountdown()
 	default:
 		v.retry.makeDue(false)

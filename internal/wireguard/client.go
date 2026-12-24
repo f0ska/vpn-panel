@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -25,7 +26,7 @@ var (
 	errNoActiveLink = errors.New("активний інтерфейс відсутній")
 )
 
-// ConflictError reports a wg0 or wg1 link that belongs to another process.
+// ConflictError reports a link of a managed interface that belongs to another process.
 type ConflictError struct{ Interface Interface }
 
 func (e *ConflictError) Error() string {
@@ -63,6 +64,8 @@ type Client struct {
 	// done is closed after the helper process has ended and closed is set.
 	done   chan struct{}
 	closed *message
+	// managed and unused are set before the client is returned.
+	managed, unused []Interface
 
 	mu  sync.Mutex
 	own *Link
@@ -114,7 +117,8 @@ func start(ctx context.Context, cmd *exec.Cmd, terminal io.Writer, lookup linkLo
 	var exitErr error
 	go func() {
 		defer close(c.done)
-		c.receive(json.NewDecoder(stdout), func() {
+		c.receive(json.NewDecoder(stdout), func(msg message) {
+			c.managed, c.unused = msg.Managed, msg.Unused
 			startup.shut()
 			close(ready)
 		})
@@ -127,6 +131,9 @@ func start(ctx context.Context, cmd *exec.Cmd, terminal io.Writer, lookup linkLo
 	case <-ready:
 		return c, nil
 	case <-c.done:
+		if c.closed != nil && c.closed.Failure != nil {
+			return nil, c.closed.Failure.asError()
+		}
 		if exitErr == nil {
 			exitErr = ErrHelperLost
 		}
@@ -140,7 +147,7 @@ func start(ctx context.Context, cmd *exec.Cmd, terminal io.Writer, lookup linkLo
 }
 
 // receive reads helper messages until the output ends or is not understood.
-func (c *Client) receive(decoder *json.Decoder, ready func()) {
+func (c *Client) receive(decoder *json.Decoder, ready func(message)) {
 	started := false
 	for {
 		var msg message
@@ -150,7 +157,7 @@ func (c *Client) receive(decoder *json.Decoder, ready func()) {
 		switch {
 		case msg.Kind == kindReady && !started:
 			started = true
-			ready()
+			ready(msg)
 		case msg.Kind == kindReply && len(c.turn) == 1:
 			c.setOwn(msg.Own)
 			c.replies <- msg
@@ -228,8 +235,15 @@ func (f *failure) asError() error {
 	return errors.New(f.Text)
 }
 
+// Managed returns the interfaces the program manages, at least one, in their
+// order of use.
+func (c *Client) Managed() []Interface { return slices.Clone(c.managed) }
+
+// Unused returns the configured interfaces beyond the limit of managed ones.
+func (c *Client) Unused() []Interface { return slices.Clone(c.unused) }
+
 // Activate replaces the own link, if any, with a new link of the given
-// interface. It blocks for as long as wg-quick runs; only Close interrupts it.
+// managed interface. It blocks for as long as wg-quick runs; only Close interrupts it.
 // The warnings are valid with and without an error.
 //
 // Errors: *ConflictError when a link of another process exists, *DownError when
@@ -318,7 +332,7 @@ func (c *Client) setActivating(a *activation) {
 	c.activating = a
 }
 
-// Conflicts returns the wg0 and wg1 links that belong to other processes. The
+// Conflicts returns the managed interfaces raised by other processes. The
 // result is meaningless while Activate runs.
 func (c *Client) Conflicts() ([]Interface, error) {
 	c.mu.Lock()
@@ -328,7 +342,7 @@ func (c *Client) Conflicts() ([]Interface, error) {
 	if err != nil {
 		return nil, err
 	}
-	return foreignLinks(links, own), nil
+	return foreignLinks(links, c.managed, own), nil
 }
 
 // Done is closed when the helper process has ended.

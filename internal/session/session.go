@@ -66,8 +66,8 @@ type Result struct {
 	PossiblyLeftUp Interface
 }
 
-// Start begins to bring up wg0 and the tunnel. The session takes over client
-// and closes it.
+// Start begins to bring up the first managed interface and the tunnel. The
+// session takes over client and closes it.
 func Start(client *wireguard.Client, t *tunnel.Tunnel) *Session {
 	return start(client, realTunnel{t})
 }
@@ -79,9 +79,10 @@ func start(wg vpnBackend, t tunnelBackend) *Session {
 		inbox:   make(chan func()),
 		updates: make(chan struct{}, 1),
 		done:    make(chan struct{}),
-		vpn:     newVPNPart(),
+		vpn:     newVPNPart(wg.Managed()),
 		socks:   newSocksPart(),
 	}
+	s.logUnused()
 	s.state = s.snapshot()
 	go s.run()
 	return s

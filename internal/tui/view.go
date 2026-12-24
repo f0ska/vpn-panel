@@ -98,8 +98,9 @@ func (m *model) conflictLines() []string {
 	var lines []string
 	if names := m.state.VPNConflicts; len(names) > 0 {
 		text := fmt.Sprintf(" ▲ Інтерфейс %s піднято іншим процесом", names[0])
-		if len(names) > 1 {
-			text = fmt.Sprintf(" ▲ %s і %s піднято іншим процесом", names[0], names[1])
+		if last := len(names) - 1; last > 0 {
+			text = fmt.Sprintf(" ▲ %s і %s піднято іншим процесом",
+				strings.Join(interfaceTexts(names[:last]), ", "), names[last])
 		}
 		if m.state.Requested != "" {
 			text += fmt.Sprintf(", перехід на %s чекає", m.state.Requested)
@@ -143,7 +144,6 @@ func (m *model) connectionLines(width int) []string {
 	socks := width - gaps - vpn - peer
 
 	state := &m.state
-	interfaces := row(vpn, m.interfaceOption("1", session.WG0), span{" ", plain}, m.interfaceOption("2", session.WG1))
 	vpnFields := []field{{"WireGuard", m.vpnState()}}
 	if left := m.countdown("через ", state.VPNRetryAt); left != nil {
 		vpnFields = append(vpnFields, field{"Повтор", left[0]})
@@ -182,7 +182,7 @@ func (m *model) connectionLines(width int) []string {
 	socksLines = append(socksLines, fields(socks, labelWidth, field{"Перевірка", m.socksCheck()})...)
 
 	return beside(dim.Render("│")+" ",
-		pad(vpn, connectionRows, append([]string{interfaces}, fields(vpn, labelWidth, vpnFields...)...)),
+		pad(vpn, connectionRows, append([]string{row(vpn, m.interfaceOptions(vpn)...)}, fields(vpn, labelWidth, vpnFields...)...)),
 		fields(peer, labelWidth,
 			field{"Endpoint", span{state.Endpoint, plain}},
 			field{"Адреса", span{strings.Join(state.Addresses, ", "), plain}},
@@ -198,15 +198,39 @@ func pad(width, rows int, lines []string) []string {
 	return lines
 }
 
-func (m *model) interfaceOption(key string, name session.Interface) span {
-	option := span{" " + key + " " + string(name) + " ", dim}
-	switch name {
-	case m.state.Active:
-		option.style = reversed
-	case m.state.Target, m.state.Requested:
-		option.style = yellow
+// interfaceTexts returns the names as text.
+func interfaceTexts(names []session.Interface) []string {
+	texts := make([]string, len(names))
+	for i, name := range names {
+		texts[i] = string(name)
 	}
-	return option
+	return texts
+}
+
+// interfaceOptions fits all interfaces into width cells. The gaps between them
+// give way before the names are shortened.
+func (m *model) interfaceOptions(width int) []span {
+	const decoration = len(" 1  ")
+	names := interfaceTexts(m.interfaces)
+	left := width - len(names)*decoration
+	fitting := shorten(left, names)
+	gap := left-lipgloss.Width(strings.Join(names, "")) >= len(names)-1
+
+	var options []span
+	for i, name := range m.interfaces {
+		if i > 0 && gap {
+			options = append(options, span{" ", plain})
+		}
+		option := span{" " + interfaceKey(i) + " " + fitting[i] + " ", dim}
+		switch name {
+		case m.state.Active:
+			option.style = reversed
+		case m.state.Target, m.state.Requested:
+			option.style = yellow
+		}
+		options = append(options, option)
+	}
+	return options
 }
 
 // countdown is nil unless a countdown runs.
@@ -461,9 +485,28 @@ func (m *model) footer() string {
 	if m.closing() {
 		return row(m.width, span{" ○ Завершення роботи: зупиняю тунель і WireGuard…", yellow})
 	}
-	keys := []span{{" 1", key}, {" wg0  ", plain}, {"2", key}, {" wg1  ", plain},
-		{"R", key}, {" Перезапуск SOCKS  ", plain}, {"Q", key}, {" Вихід", plain}}
-	if m.state.Prompt != nil {
+	status := []span{{"● моніторинг ", dim}}
+	var keys []span
+	if m.state.Prompt == nil {
+		keys = []span{{" ", plain}}
+		for i, name := range interfaceTexts(m.interfaces) {
+			keys = append(keys, span{interfaceKey(i), key}, span{" " + name + "  ", plain})
+		}
+		// Long names displace the status, which never changes, and part of a
+		// label. Three names of the greatest length then fit into minWidth.
+		restart := " Перезапуск SOCKS  "
+		others := func() []span {
+			return []span{{"R", key}, {restart, plain}, {"Q", key}, {" Вихід", plain}}
+		}
+		free := m.width - spansWidth(keys)
+		if spansWidth(others())+spansWidth(status) >= free {
+			status = nil
+		}
+		if spansWidth(others()) > free {
+			restart = " Перезапуск  "
+		}
+		keys = append(keys, others()...)
+	} else {
 		keys = []span{{" Enter", key}, {" Відповісти  ", plain}, {"Esc", key}, {" Скасувати  ", plain},
 			{"Ctrl+C", key}, {" Вихід", plain}}
 		if m.state.Prompt.Notice {
@@ -471,5 +514,5 @@ func (m *model) footer() string {
 			keys[0].text = " Esc"
 		}
 	}
-	return spread(m.width, keys, []span{{"● моніторинг ", dim}})
+	return spread(m.width, keys, status)
 }

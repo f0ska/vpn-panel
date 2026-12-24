@@ -11,11 +11,6 @@ import (
 // Interface names a WireGuard interface; the empty value means none.
 type Interface = wireguard.Interface
 
-const (
-	WG0 = wireguard.WG0
-	WG1 = wireguard.WG1
-)
-
 // DNS is the DNS configuration of the active interface.
 type DNS = wireguard.DNS
 

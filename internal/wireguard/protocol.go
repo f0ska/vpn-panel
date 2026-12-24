@@ -3,6 +3,9 @@ package wireguard
 // The client writes requests to the helper's stdin and the helper writes
 // messages to its stdout, one JSON object per line. The client sends the next
 // request only after the reply to the previous one.
+//
+// The first message is "ready". A helper that cannot start sends "closed" with
+// the failure instead and ends.
 
 type operation string
 
@@ -25,10 +28,15 @@ const (
 )
 
 type message struct {
-	Kind     messageKind `json:"kind"`
-	Failure  *failure    `json:"failure,omitempty"`
-	Warnings []string    `json:"warnings,omitempty"`
-	Own      *Link       `json:"own,omitempty"`
+	Kind messageKind `json:"kind"`
+
+	// Managed and Unused belong to the ready message.
+	Managed []Interface `json:"managed,omitempty"`
+	Unused  []Interface `json:"unused,omitempty"`
+
+	Failure  *failure `json:"failure,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+	Own      *Link    `json:"own,omitempty"`
 
 	Endpoint string `json:"endpoint,omitempty"`
 	// Handshake is in Unix seconds; 0 means no handshake yet.

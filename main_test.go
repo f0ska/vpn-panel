@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,11 +20,13 @@ import (
 )
 
 // programVariable makes the test binary run as the real program, which also
-// starts itself as the helper.
+// starts itself as the helper. Its value replaces the directory of the
+// WireGuard configurations.
 const programVariable = "VPN_PANEL_TEST_PROGRAM"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(programVariable) != "" {
+	if directory := os.Getenv(programVariable); directory != "" {
+		configurations = directory
 		os.Exit(run())
 	}
 	os.Exit(m.Run())
@@ -47,9 +48,10 @@ type program struct {
 	output bytes.Buffer
 }
 
-// startProgram runs the program with the given substitute for sudo. No
-// substitute creates a link, so every activation fails.
-func startProgram(t *testing.T, sudo string) *program {
+// newProgram prepares the program with the given substitute for sudo and an
+// empty directory of configurations. No substitute creates a link, so every
+// activation fails.
+func newProgram(t *testing.T, sudo string) *program {
 	t.Helper()
 	p := &program{T: t, dir: t.TempDir()}
 	for name, script := range map[string]string{
@@ -64,16 +66,37 @@ func startProgram(t *testing.T, sudo string) *program {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Mkdir(filepath.Join(p.dir, "configurations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
-	terminal, device := openTerminal(t)
+// startProgram runs the program with two configurations. No real link has
+// their names, so the links of the host do not matter.
+func startProgram(t *testing.T, sudo string) *program {
+	t.Helper()
+	p := newProgram(t, sudo)
+	for _, name := range []string{"vpn-panel-a", "vpn-panel-b"} {
+		if err := os.WriteFile(filepath.Join(p.dir, "configurations", name+".conf"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.start()
+	return p
+}
+
+func (p *program) start() {
+	p.Helper()
+	terminal, device := openTerminal(p.T)
 	p.terminal = terminal
 	p.cmd = exec.Command(os.Args[0])
-	p.cmd.Env = append(os.Environ(), programVariable+"=1", "TERM=xterm-256color",
+	p.cmd.Env = append(os.Environ(), programVariable+"="+filepath.Join(p.dir, "configurations"), "TERM=xterm-256color",
 		"PATH="+p.dir+":"+os.Getenv("PATH"))
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = device, device, device
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 	if err := p.cmd.Start(); err != nil {
-		t.Fatal(err)
+		p.Fatal(err)
 	}
 	device.Close()
 	go func() {
@@ -88,7 +111,6 @@ func startProgram(t *testing.T, sudo string) *program {
 			}
 		}
 	}()
-	return p
 }
 
 func openTerminal(t *testing.T) (terminal, device *os.File) {
@@ -193,12 +215,9 @@ func TestExit(t *testing.T) {
 			t.Parallel()
 			p := startProgram(t, workingSudo)
 			p.waitUntil("screen", func() bool { return strings.Contains(p.text(), openScreen) })
-			if !realLinkExists() {
-				// With a real link the program reports a conflict and starts nothing.
-				p.waitUntil("both interfaces tried", func() bool {
-					return strings.HasPrefix(p.read("wg-quick.calls"), "up wg0\nup wg1\n")
-				})
-			}
+			p.waitUntil("both interfaces tried", func() bool {
+				return strings.HasPrefix(p.read("wg-quick.calls"), "up vpn-panel-a\nup vpn-panel-b\n")
+			})
 			test.cause(p)
 			p.requireExit(test.code)
 			if calls := p.read("ssh.calls"); calls != "" {
@@ -217,13 +236,38 @@ func TestExit(t *testing.T) {
 	}
 }
 
-func realLinkExists() bool {
-	for _, name := range []session.Interface{session.WG0, session.WG1} {
-		if _, err := net.InterfaceByName(string(name)); err == nil {
-			return true
-		}
+func TestWithoutConfigurations(t *testing.T) {
+	for name, test := range map[string]struct {
+		prepare func(directory string) error
+		message string
+	}{
+		"empty list": {func(directory string) error {
+			return os.WriteFile(filepath.Join(directory, "all.conf"), nil, 0o600)
+		}, "немає жодної придатної конфігурації"},
+		"unreadable directory": {os.Remove, "no such file or directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProgram(t, workingSudo)
+			directory := filepath.Join(p.dir, "configurations")
+			if err := test.prepare(directory); err != nil {
+				t.Fatal(err)
+			}
+			p.start()
+			p.requireExit(1)
+			p.waitUntil("message", func() bool { return strings.Contains(p.text(), test.message) })
+			if text := p.text(); !strings.Contains(text, directory) || strings.Contains(text, "sudo") ||
+				strings.Contains(text, openScreen) {
+				t.Errorf("output %q", text)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(p.read("helper.pid")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("the helper still runs: %v", err)
+			}
+		})
 	}
-	return false
 }
 
 func TestSudoRefused(t *testing.T) {
@@ -249,7 +293,7 @@ func TestSudoRefused(t *testing.T) {
 }
 
 func TestReportResult(t *testing.T) {
-	down := &wireguard.DownError{Interface: session.WG1, Reason: "зайнято"}
+	down := &wireguard.DownError{Interface: "wg1", Reason: "зайнято"}
 	for name, test := range map[string]struct {
 		result    session.Result
 		signalled bool
@@ -257,11 +301,11 @@ func TestReportResult(t *testing.T) {
 	}{
 		"clean":                    {session.Result{}, false, nil},
 		"helper ended by a signal": {session.Result{Err: wireguard.ErrHelperLost}, true, nil},
-		"interface still up": {session.Result{Err: down, LeftUp: session.WG1}, true,
+		"interface still up": {session.Result{Err: down, LeftUp: "wg1"}, true,
 			[]string{"зайнято", "sudo wg-quick down wg1"}},
-		"helper lost with the interface up": {session.Result{Err: wireguard.ErrHelperLost, LeftUp: session.WG0}, true,
+		"helper lost with the interface up": {session.Result{Err: wireguard.ErrHelperLost, LeftUp: "wg0"}, true,
 			[]string{wireguard.ErrHelperLost.Error(), "wg0 залишився", "sudo wg-quick down wg0"}},
-		"helper lost during an activation": {session.Result{Err: wireguard.ErrHelperLost, PossiblyLeftUp: session.WG0}, true,
+		"helper lost during an activation": {session.Result{Err: wireguard.ErrHelperLost, PossiblyLeftUp: "wg0"}, true,
 			[]string{wireguard.ErrHelperLost.Error(), "wg0 міг залишитися", "sudo wg-quick down wg0"}},
 	} {
 		t.Run(name, func(t *testing.T) {

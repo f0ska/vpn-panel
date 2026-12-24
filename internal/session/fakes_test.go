@@ -16,6 +16,13 @@ import (
 	"vpn-panel/internal/wireguard"
 )
 
+// WG0 and WG1 are the managed interfaces unless a test changes them.
+const (
+	WG0 Interface = "wg0"
+	WG1 Interface = "wg1"
+	WG2 Interface = "wg2"
+)
+
 // upTime is how long every simulated activation takes.
 const upTime = time.Second
 
@@ -27,6 +34,8 @@ type world struct {
 	*testing.T
 	s       *Session
 	started time.Time
+
+	managed, unused []Interface
 
 	mu      sync.Mutex
 	journal []string
@@ -57,7 +66,7 @@ type world struct {
 func simulate(t *testing.T, prepare func(*world), body func(*world)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{T: t, started: time.Now(), upFails: map[Interface]bool{},
+		w := &world{T: t, started: time.Now(), managed: []Interface{WG0, WG1}, upFails: map[Interface]bool{},
 			vpnDead: map[Interface]bool{}, lost: make(chan struct{}), externalIP: "198.51.100.7"}
 		if prepare != nil {
 			prepare(w)
@@ -147,6 +156,9 @@ func (w *world) expectStatus(vpn VPNStatus, socks TunnelStatus) {
 }
 
 type fakeWG struct{ w *world }
+
+func (f fakeWG) Managed() []Interface { return f.w.managed }
+func (f fakeWG) Unused() []Interface  { return f.w.unused }
 
 func (f fakeWG) Activate(name Interface) ([]string, error) {
 	w := f.w

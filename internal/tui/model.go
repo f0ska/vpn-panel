@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -29,6 +30,8 @@ type (
 type model struct {
 	open  func()
 	exits chan<- ExitRequest
+	// interfaces are the ones to choose from; the key of each is its position.
+	interfaces []session.Interface
 	// socksPort is only displayed.
 	socksPort int
 
@@ -46,8 +49,8 @@ type model struct {
 	typedAt time.Time
 }
 
-func newModel(socksPort int, open func(), exits chan<- ExitRequest) *model {
-	return &model{open: open, exits: exits, socksPort: socksPort, now: time.Now()}
+func newModel(interfaces []session.Interface, socksPort int, open func(), exits chan<- ExitRequest) *model {
+	return &model{open: open, exits: exits, interfaces: interfaces, socksPort: socksPort, now: time.Now()}
 }
 
 func (m *model) Init() tea.Cmd {
@@ -140,15 +143,18 @@ func (m *model) pressKey(key tea.Key) {
 	if m.connection == nil {
 		return
 	}
-	switch command {
-	case "1":
-		m.connection.Switch(session.WG0)
-	case "2":
-		m.connection.Switch(session.WG1)
-	case "r", "к":
+	if command == "r" || command == "к" {
 		m.connection.Restart()
 	}
+	for i, name := range m.interfaces {
+		if command == interfaceKey(i) {
+			m.connection.Switch(name)
+		}
+	}
 }
+
+// interfaceKey is the key that switches to the interface at the given index.
+func interfaceKey(index int) string { return strconv.Itoa(index + 1) }
 
 func (m *model) exit(request ExitRequest) {
 	m.exiting = true

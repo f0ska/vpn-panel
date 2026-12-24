@@ -12,6 +12,10 @@ import (
 // vpnBackend is the part of wireguard.Client the session uses. Activate, Peer,
 // DNS, CheckVPN and Close may take long; the other methods return at once.
 type vpnBackend interface {
+	// Managed returns the interfaces to use, at least one, in their order of use.
+	Managed() []wireguard.Interface
+	// Unused returns the configured interfaces that are left out.
+	Unused() []wireguard.Interface
 	Activate(wireguard.Interface) (warnings []string, err error)
 	Active() (wireguard.Link, bool)
 	Conflicts() ([]wireguard.Interface, error)

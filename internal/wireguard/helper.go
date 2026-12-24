@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,21 +31,36 @@ var (
 	errUpTimeout = errors.New("перевищено час очікування")
 )
 
-// RunHelper is the entry point of the privileged helper process. It serves
+// RunHelper is the entry point of the privileged helper process. It manages the
+// interfaces configured in the given directory, which it reads once. It serves
 // requests from stdin until stdin ends or a termination signal arrives, then
 // brings its own link down. The result is the process exit code.
-func RunHelper() int {
-	h := &helper{lookup: kernelLinks, upTimeout: defaultUpTimeout}
+func RunHelper(configurations string) int {
+	h := &helper{configurations: configurations, lookup: kernelLinks, upTimeout: defaultUpTimeout}
 	return h.serve(os.Stdin, os.Stdout)
 }
 
 type helper struct {
-	lookup    linkLookup
-	upTimeout time.Duration
-	own       *Link
+	// configurations is the directory of the WireGuard configurations.
+	configurations string
+	lookup         linkLookup
+	upTimeout      time.Duration
+
+	managed []Interface
+	own     *Link
 }
 
 func (h *helper) serve(in io.Reader, out io.Writer) int {
+	encoder := json.NewEncoder(out)
+	managed, unused, err := readConfigurations(h.configurations)
+	if err != nil {
+		refusal := failed(failOther, "", err.Error())
+		refusal.Kind = kindClosed
+		encoder.Encode(refusal)
+		return 1
+	}
+	h.managed = managed
+
 	ctx, stop := context.WithCancelCause(context.Background())
 	defer stop(nil)
 
@@ -74,8 +90,7 @@ func (h *helper) serve(in io.Reader, out io.Writer) int {
 		}
 	}()
 
-	encoder := json.NewEncoder(out)
-	if encoder.Encode(message{Kind: kindReady}) != nil {
+	if encoder.Encode(message{Kind: kindReady, Managed: managed, Unused: unused}) != nil {
 		stop(errStopping)
 	}
 	for ctx.Err() == nil {
@@ -110,7 +125,7 @@ func (h *helper) handle(ctx context.Context, line []byte) message {
 		return rejected()
 	}
 	switch {
-	case req.Op == opActivate && req.Interface.known():
+	case req.Op == opActivate && slices.Contains(h.managed, req.Interface):
 		return h.activate(ctx, req.Interface)
 	case req.Op == opPeer && req.Interface == "":
 		return h.peer(ctx)
@@ -150,7 +165,7 @@ func (h *helper) refuseForeign() *message {
 		refusal := failed(failOther, "", err.Error())
 		return &refusal
 	}
-	if foreign := foreignLinks(links, h.own); len(foreign) > 0 {
+	if foreign := foreignLinks(links, h.managed, h.own); len(foreign) > 0 {
 		refusal := failed(failConflict, foreign[0], "")
 		return &refusal
 	}

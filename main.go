@@ -31,6 +31,10 @@ const (
 	signalGrace = 200 * time.Millisecond
 )
 
+// configurations is where wg-quick finds a configuration by the name of its
+// interface. Only tests change it.
+var configurations = "/etc/wireguard"
+
 func main() { os.Exit(run()) }
 
 func run() int {
@@ -38,7 +42,7 @@ func run() int {
 		return tunnel.RunAskpass()
 	}
 	if len(os.Args) == 2 && os.Args[1] == wireguard.HelperArgument {
-		return wireguard.RunHelper()
+		return wireguard.RunHelper(configurations)
 	}
 	if len(os.Args) != 1 {
 		fmt.Fprintln(os.Stderr, "Програма не приймає аргументів.")
@@ -115,7 +119,7 @@ func startHelper(signals <-chan os.Signal) (*wireguard.Client, int) {
 // runScreen opens the screen, runs the session on it and closes both, in the
 // reverse order.
 func runScreen(client *wireguard.Client, signals <-chan os.Signal) int {
-	screen := tui.New(tunnel.Port)
+	screen := tui.New(client.Managed(), tunnel.Port)
 	var screenErr error
 	screenEnded := make(chan struct{})
 	go func() {

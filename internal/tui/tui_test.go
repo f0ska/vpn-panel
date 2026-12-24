@@ -15,6 +15,12 @@ import (
 	"vpn-panel/internal/session"
 )
 
+// wg0 and wg1 are the interfaces of a test screen unless a test names others.
+const (
+	wg0 session.Interface = "wg0"
+	wg1 session.Interface = "wg1"
+)
+
 var testNow = time.Date(2026, 12, 24, 23, 18, 47, 0, time.UTC)
 
 // fakeConnection records the requests of the screen.
@@ -45,11 +51,20 @@ type testScreen struct {
 }
 
 func newTestScreen(t *testing.T, state session.State, width, height int) *testScreen {
-	s := &testScreen{t: t, connection: &fakeConnection{}, exits: make(chan ExitRequest, 1)}
-	s.model = newModel(8888, func() {}, s.exits)
-	s.model.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return newInterfaceScreen(t, []session.Interface{wg0, wg1}, state, width, height)
+}
+
+func newInterfaceScreen(t *testing.T, interfaces []session.Interface, state session.State, width, height int) *testScreen {
+	s := newUnconnectedScreen(t, interfaces, width, height)
 	s.model.Update(connected{s.connection})
 	s.show(state)
+	return s
+}
+
+func newUnconnectedScreen(t *testing.T, interfaces []session.Interface, width, height int) *testScreen {
+	s := &testScreen{t: t, connection: &fakeConnection{}, exits: make(chan ExitRequest, 1)}
+	s.model = newModel(interfaces, 8888, func() {}, s.exits)
+	s.model.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return s
 }
 
@@ -88,7 +103,7 @@ func (s *testScreen) requireLine(parts ...string) {
 
 func workingState() session.State {
 	state := session.State{
-		Active: session.WG0, VPN: session.VPNWorking, Tunnel: session.TunnelWorking,
+		Active: wg0, VPN: session.VPNWorking, Tunnel: session.TunnelWorking,
 		SOCKSCheck:      session.CheckPassed,
 		ExternalIP:      netip.MustParseAddr("203.100.113.142"),
 		SessionStart:    testNow.Add(-(2*time.Hour + 18*time.Minute + 43*time.Second)),
@@ -158,6 +173,71 @@ func TestLayout(t *testing.T) {
 	}
 }
 
+func TestInterfaces(t *testing.T) {
+	const long0, long1, long2 = "office-kyiv-001", "office-kyiv-002", "office-lviv-001"
+	for name, test := range map[string]struct {
+		interfaces []session.Interface
+		width      int
+		// pane and footer are the texts at the start of their lines.
+		pane, footer string
+	}{
+		"one":            {[]session.Interface{"wg0"}, 80, " 1 wg0  ", " 1 wg0  R "},
+		"two short":      {[]session.Interface{"wg0", "wg1"}, 80, " 1 wg0   2 wg1       │", " 1 wg0  2 wg1  R "},
+		"three short":    {[]session.Interface{"wg0", "wg1", "wg2"}, 80, " 1 wg0  2 wg1  3 wg2 │", " 1 wg0  2 wg1  3 wg2  R "},
+		"one long":       {[]session.Interface{long0}, 80, " 1 " + long0 + " ", " 1 " + long0 + "  R "},
+		"two long":       {[]session.Interface{long0, long1}, 80, " 1 office…  2 offic… │", " 1 " + long0 + "  2 " + long1 + "  R "},
+		"three long":     {[]session.Interface{long0, long1, long2}, 80, " 1 of…  2 of…  3 of… │", " 1 " + long0 + "  2 " + long1 + "  3 " + long2 + "  R Перезапуск  Q Вихід"},
+		"long and short": {[]session.Interface{"a", long0, "wg0"}, 80, " 1 a  2 offi…  3 wg0 │", " 1 a  2 " + long0 + "  3 wg0  R "},
+		"fit the footer": {[]session.Interface{"kyiv-office-1", "kyiv-office-2", "lviv-office-33"}, 80, " 1 ky…  2 ky…  3 lv… │", " 1 kyiv-office-1  2 kyiv-office-2  3 lviv-office-33  R Перезапуск SOCKS  Q Вихід"},
+		"wide terminal":  {[]session.Interface{long0, long1, long2}, 240, " 1 " + long0 + "   2 " + long1 + "   3 " + long2 + " ", " 1 " + long0 + "  2 " + long1 + "  3 " + long2 + "  R "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Without an active interface the rest of the screen names none.
+			state := workingState()
+			state.Active = ""
+			usual := newTestScreen(t, state, test.width, 24).lines()
+			connected := newInterfaceScreen(t, test.interfaces, state, test.width, 24).lines()
+			for frame, lines := range map[string][]string{
+				"connected": connected,
+				"first":     newUnconnectedScreen(t, test.interfaces, test.width, 24).lines(),
+			} {
+				if !strings.HasPrefix(lines[2], "│ "+test.pane) {
+					t.Errorf("%s frame: pane %q, want %q", frame, lines[2], test.pane)
+				}
+				last := lines[len(lines)-1]
+				if !strings.HasPrefix(last, test.footer) || !strings.Contains(last, "R Перезапуск") || !strings.Contains(last, "Q Вихід") {
+					t.Errorf("%s frame: footer %q, want %q", frame, last, test.footer)
+				}
+			}
+			// Nothing but the options themselves differs from the usual screen.
+			afterOptions := func(line string) string {
+				_, rest, _ := strings.Cut(strings.TrimPrefix(line, "│"), "│")
+				return rest
+			}
+			for i := range usual[:len(usual)-1] {
+				got, want := connected[i], usual[i]
+				if i == 2 {
+					got, want = afterOptions(got), afterOptions(want)
+				}
+				if got != want {
+					t.Errorf("line %d: %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
+
+	t.Run("styles of shortened names", func(t *testing.T) {
+		state := workingState()
+		state.Active, state.VPN, state.Target = long0, session.VPNActivating, long2
+		content := newInterfaceScreen(t, []session.Interface{long0, long1, long2}, state, 80, 24).model.View().Content
+		for _, want := range []string{"\x1b[7m 1 of… ", "\x1b[2m 2 of… ", "\x1b[33m 3 of… "} {
+			if !strings.Contains(content, want) {
+				t.Errorf("no %q in %q", want, content)
+			}
+		}
+	})
+}
+
 func TestLogNeverShrinksWhenHeightGrows(t *testing.T) {
 	prompt := workingState()
 	prompt.Prompt = &session.Prompt{ID: 1, Text: "Password:"}
@@ -214,7 +294,7 @@ func TestStyles(t *testing.T) {
 	}{
 		"working": {func(*session.State) {}, []styled{{green, "● активний"}, {green, "● працює"},
 			{reversed, " 1 wg0 "}, {dim, " 2 wg1 "}, {"1", "Link: wg0"}, {"1;" + green, "↓ RX"}, {"1;" + cyan, "↑ TX"}}},
-		"other interface": {func(s *session.State) { s.Active = session.WG1 },
+		"other interface": {func(s *session.State) { s.Active = wg1 },
 			[]styled{{dim, " 1 wg0 "}, {reversed, " 2 wg1 "}, {"1", "Link: wg1"}}},
 		"no active interface": {func(s *session.State) { s.Active = "" },
 			[]styled{{dim, " 1 wg0 "}, {dim, " 2 wg1 "}, {"1", "Link: —"}}},
@@ -266,7 +346,7 @@ func TestStates(t *testing.T) {
 		},
 		"manual switch during a countdown": {
 			func(s *session.State) {
-				s.VPN, s.Target, s.VPNRetryAt = session.VPNActivating, session.WG1, in(7*time.Second)
+				s.VPN, s.Target, s.VPNRetryAt = session.VPNActivating, wg1, in(7*time.Second)
 			},
 			[][]string{{"WireGuard", "○ запуск"}, {"Повтор", "через 7 с"}},
 		},
@@ -284,11 +364,17 @@ func TestStates(t *testing.T) {
 		},
 		"both conflicts": {
 			func(s *session.State) {
-				s.VPNConflicts, s.Requested = []session.Interface{session.WG1}, session.WG1
+				s.VPNConflicts, s.Requested = []session.Interface{wg1}, wg1
 				s.SOCKSConflict, s.Tunnel = true, session.TunnelBlocked
 			},
 			[][]string{{"wg1 піднято іншим процесом", "перехід на wg1 чекає"},
 				{"Порт 8888 зайнятий іншим процесом"}, {"SOCKS", "○ конфлікт"}},
+		},
+		"three long conflicts": {
+			func(s *session.State) {
+				s.VPNConflicts = []session.Interface{"office-kyiv-001", "office-kyiv-002", "office-lviv-001"}
+			},
+			[][]string{{"office-kyiv-001, office-kyiv-002 і office-lviv-001 піднято іншим процесом"}},
 		},
 		"closing": {
 			func(s *session.State) { s.Closing, s.Tunnel = true, session.TunnelStarting },
@@ -363,27 +449,31 @@ func TestKeys(t *testing.T) {
 	notice := &session.Prompt{ID: 4, Text: "Confirm user presence", Notice: true}
 	const none ExitRequest = -1
 
+	two, three := []session.Interface{wg0, wg1}, []session.Interface{"a", "b", "c"}
 	for name, test := range map[string]struct {
-		prompt *session.Prompt
-		keys   []tea.Msg
-		want   []string
-		exit   ExitRequest
+		interfaces []session.Interface
+		prompt     *session.Prompt
+		keys       []tea.Msg
+		want       []string
+		exit       ExitRequest
 	}{
-		"commands": {nil, []tea.Msg{key("1"), key("2"), key("r"), key("R"), enter, escape, key("x")},
+		"commands": {two, nil, []tea.Msg{key("1"), key("2"), key("0"), key("3"), key("r"), key("R"), enter, escape, key("x")},
 			[]string{"switch wg0", "switch wg1", "restart", "restart"}, none},
-		"Ukrainian layout": {nil, []tea.Msg{key("к"), key("Й")}, []string{"restart"}, ExitQuit},
-		"quit ends input":  {nil, []tea.Msg{key("Q"), key("1"), interrupt}, nil, ExitQuit},
-		"interrupt":        {nil, []tea.Msg{interrupt}, nil, ExitInterrupt},
-		"answer": {question, []tea.Msg{key("1"), key("2"), key("R"), key("q"), key("Q"), backspace, key(" "),
+		"three interfaces": {three, nil, []tea.Msg{key("3"), key("1"), key("2"), key("4")},
+			[]string{"switch c", "switch a", "switch b"}, none},
+		"Ukrainian layout": {two, nil, []tea.Msg{key("к"), key("Й")}, []string{"restart"}, ExitQuit},
+		"quit ends input":  {two, nil, []tea.Msg{key("Q"), key("1"), interrupt}, nil, ExitQuit},
+		"interrupt":        {two, nil, []tea.Msg{interrupt}, nil, ExitInterrupt},
+		"answer": {two, question, []tea.Msg{key("1"), key("2"), key("R"), key("q"), key("Q"), backspace, key(" "),
 			tea.PasteMsg{Content: "й\n"}, enter}, []string{`answer 3 "12Rq й"`}, none},
-		"cancel":                   {question, []tea.Msg{key("1"), escape}, []string{"cancel 3"}, none},
-		"interrupt with a prompt":  {question, []tea.Msg{key("q"), interrupt}, nil, ExitInterrupt},
-		"notice takes only Escape": {notice, []tea.Msg{key("1"), key("q"), enter, escape}, []string{"cancel 4"}, none},
+		"cancel":                   {two, question, []tea.Msg{key("1"), escape}, []string{"cancel 3"}, none},
+		"interrupt with a prompt":  {two, question, []tea.Msg{key("q"), interrupt}, nil, ExitInterrupt},
+		"notice takes only Escape": {two, notice, []tea.Msg{key("1"), key("q"), enter, escape}, []string{"cancel 4"}, none},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := workingState()
 			state.Prompt = test.prompt
-			s := newTestScreen(t, state, 80, 24)
+			s := newInterfaceScreen(t, test.interfaces, state, 80, 24)
 			for _, msg := range test.keys {
 				s.model.Update(msg)
 			}

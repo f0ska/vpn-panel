@@ -53,6 +53,9 @@ func newRetry(initial, limit time.Duration) retry {
 // pending reports whether an automatic attempt is already scheduled.
 func (r *retry) pending() bool { return r.due || r.countdown.isSet() }
 
+// scheduledByCountdown reports whether a countdown runs or has made an attempt due.
+func (r *retry) scheduledByCountdown() bool { return r.countdown.isSet() || r.due && r.waited }
+
 func (r *retry) expire() {
 	r.countdown.clear()
 	r.makeDue(true)

@@ -39,15 +39,16 @@ type Screen struct {
 	exits   chan ExitRequest
 }
 
-// New creates a screen that shows socksPort as the port of the SOCKS proxy.
-func New(socksPort int) *Screen {
+// New creates a screen that offers the given interfaces in their order and shows
+// socksPort as the port of the SOCKS proxy.
+func New(interfaces []session.Interface, socksPort int) *Screen {
 	// Bubble Tea would write key presses, and so prompt answers, to this file.
 	os.Unsetenv("TEA_TRACE")
 
 	s := &Screen{opened: make(chan struct{}), exits: make(chan ExitRequest, 1)}
 	open := sync.OnceFunc(func() { close(s.opened) })
 	// The program handles signals itself, so that they take its exit path.
-	s.program = tea.NewProgram(newModel(socksPort, open, s.exits), tea.WithoutSignalHandler())
+	s.program = tea.NewProgram(newModel(interfaces, socksPort, open, s.exits), tea.WithoutSignalHandler())
 	return s
 }
 

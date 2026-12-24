@@ -211,18 +211,149 @@ func TestDownFailure(t *testing.T) {
 			}
 		})
 	})
-	t.Run("old interface failed", func(t *testing.T) {
-		simulate(t, func(w *world) { w.downErr, w.vpnDead[WG0] = true, true }, func(w *world) {
-			w.at(17)
-			w.expect("0 up wg0", "16 up wg1")
-			w.expectCountdowns(21, -1)
-			w.at(22)
-			w.expect("21 up wg1") // The repeated failure doubles the delay.
-			w.expectCountdowns(31, -1)
-			w.change(func() { w.downErr = false })
-			w.at(33)
-			w.expect("31 up wg1", "32 ssh")
+	for _, managed := range [][]Interface{{WG0, WG1}, {WG0, WG1, WG2}} {
+		t.Run(fmt.Sprintf("old interface of %d failed", len(managed)), func(t *testing.T) {
+			simulate(t, func(w *world) {
+				w.managed, w.downErr, w.vpnDead[WG0] = managed, true, true
+			}, func(w *world) {
+				w.at(17)
+				w.expect("0 up wg0", "16 up wg1")
+				w.expectCountdowns(21, -1)
+				w.at(22)
+				w.expect("21 up wg1") // The repeated failure doubles the delay.
+				w.expectCountdowns(31, -1)
+				w.change(func() { w.downErr = false })
+				w.at(33)
+				w.expect("31 up wg1", "32 ssh")
+			})
 		})
+	}
+	t.Run("no interface failed yet", func(t *testing.T) {
+		simulate(t, func(w *world) {
+			w.managed, w.downErr, w.vpnDead[WG0] = []Interface{WG0, WG1, WG2}, true, true
+		}, func(w *world) {
+			w.at(3)
+			w.press(WG2)
+			w.expectCountdowns(8, -1)
+			w.at(9)
+			w.expect("0 up wg0", "3 up wg2", "8 up wg1") // The one after the active.
+		})
+	})
+}
+
+func TestRotation(t *testing.T) {
+	allUpsFail := func(managed ...Interface) func(*world) {
+		return func(w *world) {
+			w.managed = managed
+			for _, name := range managed {
+				w.upFails[name] = true
+			}
+		}
+	}
+	t.Run("one interface", func(t *testing.T) {
+		simulate(t, allUpsFail(WG0), func(w *world) {
+			w.at(1.5)
+			w.expectCountdowns(6, -1)
+			w.at(7.5)
+			w.expect("0 up wg0", "6 up wg0")
+			w.expectCountdowns(17, -1)
+		})
+	})
+	t.Run("three interfaces", func(t *testing.T) {
+		simulate(t, allUpsFail(WG0, WG1, WG2), func(w *world) {
+			w.at(3.5)
+			w.expect("0 up wg0", "1 up wg1", "2 up wg2")
+			w.expectCountdowns(8, -1)
+			w.at(41.5)
+			w.expect("8 up wg0", "19 up wg1", "40 up wg2")
+			w.expectCountdowns(81, -1)
+		})
+	})
+	t.Run("continues after the interface that worked", func(t *testing.T) {
+		simulate(t, func(w *world) { w.managed = []Interface{WG0, WG1, WG2} }, func(w *world) {
+			w.at(2)
+			w.press(WG1)
+			w.at(4)
+			w.change(func() { w.vpnDead[WG1], w.upFails[WG2] = true, true })
+			w.at(22)
+			// Confirmed by the checks at 8.1, 13.1 and 18.1.
+			w.expect("0 up wg0", "1 ssh", "2 stop ssh", "2.1 up wg1", "3.1 ssh",
+				"18.1 stop ssh", "18.2 up wg2", "19.2 up wg0", "20.2 ssh")
+			w.expectCountdowns(-1, -1)
+		})
+	})
+	t.Run("manual switch leaves an untried interface", func(t *testing.T) {
+		simulate(t, allUpsFail(WG0, WG1, WG2), func(w *world) {
+			w.at(0.5)
+			w.press(WG2)
+			w.at(3.5)
+			w.expect("0 up wg0", "1 up wg2", "2 up wg1")
+			w.expectCountdowns(8, -1)
+			w.at(9.5)
+			w.expect("8 up wg2")
+		})
+	})
+	t.Run("manual switch completes the failures of two", func(t *testing.T) {
+		simulate(t, allUpsFail(WG0, WG1), func(w *world) {
+			w.at(0.5)
+			w.press(WG1)
+			w.at(2.5) // An automatic attempt has been due since 1.
+			w.expect("0 up wg0", "1 up wg1")
+			w.expectCountdowns(7, -1)
+			w.at(8.5)
+			w.expect("7 up wg0")
+			w.expectCountdowns(18, -1)
+		})
+	})
+	t.Run("manual switch completes the failures of three", func(t *testing.T) {
+		simulate(t, allUpsFail(WG0, WG1, WG2), func(w *world) {
+			w.at(1.5)
+			w.press(WG2)
+			w.at(3.5) // An automatic attempt has been due since 2.
+			w.expect("0 up wg0", "1 up wg1", "2 up wg2")
+			w.expectCountdowns(8, -1)
+			w.at(9.5)
+			w.expect("8 up wg0")
+		})
+	})
+	t.Run("manual switch of three outlasts the countdown", func(t *testing.T) {
+		simulate(t, allUpsFail(WG0, WG1, WG2), func(w *world) {
+			w.at(7.5)
+			w.press(WG0)
+			w.at(10)
+			w.expect("0 up wg0", "1 up wg1", "2 up wg2", "7.5 up wg0", "8.5 up wg1")
+			w.expectCountdowns(19.5, -1)
+		})
+	})
+	t.Run("conflict delays the manual and the first attempt of one", func(t *testing.T) {
+		simulate(t, func(w *world) {
+			allUpsFail(WG0)(w)
+			w.foreign = []Interface{WG0}
+		}, func(w *world) {
+			w.at(2)
+			w.press(WG0)
+			w.change(func() { w.foreign = nil })
+			w.at(11.5) // Clear checks at 5 and 10.
+			w.expect("10 up wg0")
+			w.expectCountdowns(16, -1)
+		})
+	})
+}
+
+func TestUnusedConfigurationsAreLoggedOnce(t *testing.T) {
+	simulate(t, func(w *world) {
+		w.managed, w.unused = []Interface{WG0, WG1, WG2}, []Interface{"wg3", "zulu"}
+	}, func(w *world) {
+		w.at(30)
+		var found []Entry
+		for _, entry := range w.s.State().Log {
+			if strings.Contains(entry.Message, "wg3, zulu") {
+				found = append(found, entry)
+			}
+		}
+		if len(found) != 1 || found[0].Level != LevelWarn {
+			t.Errorf("entries %+v", found)
+		}
 	})
 }
 

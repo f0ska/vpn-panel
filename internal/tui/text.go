@@ -2,6 +2,7 @@ package tui
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -94,13 +95,47 @@ func truncate(text string, width int) string {
 	return text[:end] + "…"
 }
 
-// spread renders two groups of spans at the ends of a line.
-func spread(width int, left, right []span) string {
+// shorten truncates the longest texts until all of them fit into width cells
+// together. Every text keeps at least one cell.
+func shorten(width int, texts []string) []string {
+	sizes := make([]int, len(texts))
+	left := width
+	for i, text := range texts {
+		sizes[i] = lipgloss.Width(text)
+		left -= sizes[i]
+	}
+	for ; left < 0; left++ {
+		longest := 0
+		for i, size := range sizes {
+			if size >= sizes[longest] {
+				longest = i
+			}
+		}
+		if sizes[longest] <= 1 {
+			break
+		}
+		sizes[longest]--
+	}
+	short := slices.Clone(texts)
+	for i, text := range texts {
+		if sizes[i] < lipgloss.Width(text) {
+			short[i] = truncate(text, sizes[i])
+		}
+	}
+	return short
+}
+
+func spansWidth(spans []span) int {
 	size := 0
-	for _, s := range right {
+	for _, s := range spans {
 		size += lipgloss.Width(clean(s.text))
 	}
-	size = min(size, width)
+	return size
+}
+
+// spread renders two groups of spans at the ends of a line.
+func spread(width int, left, right []span) string {
+	size := min(spansWidth(right), width)
 	return row(width-size, left...) + row(size, right...)
 }
 
