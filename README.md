@@ -6,6 +6,7 @@ A terminal UI for personal use that brings up a WireGuard interface and an SSH S
 - If only the tunnel fails, just the tunnel is restarted.
 - Repeated attempts wait for a growing delay, which the screen counts down.
 - An interface or port 8888 held by another process is reported and never touched.
+- While the tunnel works, the screen shows the external IP address behind the proxy. The program asks `checkip.amazonaws.com` for it through the tunnel, after every tunnel start and then every 10 minutes, or a minute after a failed lookup.
 - Exiting closes the tunnel and brings the interface down.
 
 **The SOCKS proxy listens on port 8888 on all addresses, without a password: anyone on the local network can use it.**

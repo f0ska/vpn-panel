@@ -37,6 +37,47 @@ func TestStartBringsUpVPNThenTunnel(t *testing.T) {
 	})
 }
 
+func TestExternalIP(t *testing.T) {
+	simulate(t, nil, func(w *world) {
+		expect := func(want string) {
+			t.Helper()
+			got := ""
+			if ip := w.s.State().ExternalIP; ip.IsValid() {
+				got = ip.String()
+			}
+			if got != want {
+				t.Errorf("at %v: external IP %q, want %q", time.Since(w.started), got, want)
+			}
+		}
+		w.at(2)
+		expect("198.51.100.7")
+		w.change(func() { w.externalIP = "198.51.100.8" })
+		w.at(600)
+		expect("198.51.100.7")
+		w.at(602)
+		expect("198.51.100.8")
+
+		// A failed lookup clears the address, is retried after a minute and
+		// leaves the tunnel alone.
+		w.change(func() { w.externalIP = "" })
+		w.at(1202)
+		expect("")
+		w.change(func() { w.externalIP = "198.51.100.9" })
+		w.at(1260)
+		expect("")
+		w.at(1262)
+		expect("198.51.100.9")
+		w.expectStatus(VPNWorking, TunnelWorking)
+		w.expect("0 up wg0", "1 ssh")
+
+		w.change(func() { w.externalIP = "198.51.100.10" })
+		w.pressR()
+		expect("")
+		w.at(1263)
+		expect("198.51.100.10")
+	})
+}
+
 func TestTrafficHistoryKeepsLastMinuteAcrossRestartAndResetsOnSwitch(t *testing.T) {
 	simulate(t, nil, func(w *world) {
 		w.at(100.5)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -15,6 +16,9 @@ const (
 	socksFirstSuccess  = 30 * time.Second
 	socksRetryInitial  = time.Second
 	socksRetryLimit    = 30 * time.Second
+
+	externalIPInterval = 10 * time.Minute
+	externalIPRetry    = time.Minute
 )
 
 // socksPart is the tunnel side of the session. Without a process, a countdown,
@@ -30,6 +34,8 @@ type socksPart struct {
 	check    CheckStatus
 	checkAt  alarm
 	deadline alarm
+	// externalIPAt is when the external address is looked up again.
+	externalIPAt alarm
 	// remaining is what is left of the first-success time while prompts are open.
 	remaining time.Duration
 
@@ -48,6 +54,9 @@ type process struct {
 	stopping   bool
 	failures   int
 	checkError error
+	// externalIP is invalid while it is unknown.
+	externalIP       netip.Addr
+	externalIPFailed bool
 }
 
 type openPrompt struct {
@@ -60,6 +69,8 @@ func newSocksPart() socksPart {
 		retry:    newRetry(socksRetryInitial, socksRetryLimit),
 		checkAt:  newAlarm(),
 		deadline: newAlarm(),
+
+		externalIPAt: newAlarm(),
 	}
 }
 
@@ -197,6 +208,7 @@ func (s *Session) releaseSSH() {
 	s.socks.process.cancel()
 	s.socks.checkAt.clear()
 	s.socks.deadline.clear()
+	s.socks.externalIPAt.clear()
 	s.socks.prompts = nil
 	s.socks.check = CheckPending
 }
@@ -266,6 +278,7 @@ func (s *Session) socksChecked(p *process, started time.Time, err error) {
 	case err == nil:
 		if !p.working {
 			s.log(SourceSOCKS, LevelInfo, fmt.Sprintf("Тунель *:%d доступний", tunnel.Port))
+			s.lookUpExternalIP()
 		}
 		p.working, p.failures, p.attempt = true, 0, attempt{}
 		t.check = CheckPassed
@@ -292,6 +305,32 @@ func (s *Session) socksChecked(p *process, started time.Time, err error) {
 		interval = firstCheckInterval
 	}
 	t.checkAt.set(interval - time.Since(started))
+}
+
+// lookUpExternalIP refreshes the external address of the current ssh. It only
+// informs: its failure says nothing about the tunnel.
+func (s *Session) lookUpExternalIP() {
+	p := s.socks.process
+	go func() {
+		address, err := p.ExternalIP(p.ctx)
+		s.post(func() {
+			if s.socks.process == p && !p.stopping {
+				s.externalIPLookedUp(p, address, err)
+			}
+		})
+	}()
+}
+
+func (s *Session) externalIPLookedUp(p *process, address netip.Addr, err error) {
+	interval := externalIPInterval
+	if err != nil {
+		interval = externalIPRetry
+		if !p.externalIPFailed {
+			s.log(SourceSOCKS, LevelWarn, fmt.Sprintf("Не вдалося дізнатися зовнішню IP: %v", err))
+		}
+	}
+	p.externalIP, p.externalIPFailed = address, err != nil
+	s.socks.externalIPAt.set(interval)
 }
 
 func (s *Session) missFirstSOCKSCheck() {

@@ -174,6 +174,9 @@ func (s *Session) run() {
 		case <-s.socks.checkAt.timer.C:
 			s.socks.checkAt.clear()
 			s.checkSOCKS()
+		case <-s.socks.externalIPAt.timer.C:
+			s.socks.externalIPAt.clear()
+			s.lookUpExternalIP()
 		case <-s.socks.deadline.timer.C:
 			s.socks.deadline.clear()
 			s.missFirstSOCKSCheck()

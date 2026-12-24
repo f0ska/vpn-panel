@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -89,6 +90,7 @@ func workingState() session.State {
 	state := session.State{
 		Active: session.WG0, VPN: session.VPNWorking, Tunnel: session.TunnelWorking,
 		SOCKSCheck:      session.CheckPassed,
+		ExternalIP:      netip.MustParseAddr("203.100.113.142"),
 		SessionStart:    testNow.Add(-(2*time.Hour + 18*time.Minute + 43*time.Second)),
 		Ping:            23 * time.Millisecond,
 		Endpoint:        "255.255.255.255:51820",
@@ -114,8 +116,8 @@ func TestLayout(t *testing.T) {
 			{"vpn", "автоматичне відновлення ● увімкнено"},
 			{"1 wg0", "2 wg1", "Endpoint", "255.255.255.255:51820", "SOCKS", "● працює"},
 			{"WireGuard", "● активний", "192.0.2.224/32", "*:8888"},
-			{"Сесія", "02:18:43", "24 с тому", "успішна"},
-			{"Пінг", "23 мс"},
+			{"Сесія", "02:18:43", "24 с тому", "203.100.113.142"},
+			{"Пінг", "23 мс", "Перевірка", "успішна"},
 			{"↓ RX 1.24 МіБ/с", "● DNS"},
 			{"2 МіБ/с"},
 			{"↑ TX 317 КіБ/с"},
@@ -272,7 +274,13 @@ func TestStates(t *testing.T) {
 			func(s *session.State) {
 				s.Tunnel, s.TunnelRetryAt = session.TunnelStarting, in(30*time.Second)
 			},
-			[][]string{{"SOCKS", "○ запуск"}, {"Повтор", "через 30 с"}},
+			// The countdown takes the row of the external IP.
+			[][]string{{"SOCKS", "○ запуск"}, {"192.0.2.224/32", "Повтор", "через 30 с"},
+				{"24 с тому", "*:8888"}, {"Пінг", "Перевірка"}},
+		},
+		"external IP unknown": {
+			func(s *session.State) { s.ExternalIP = netip.Addr{} },
+			[][]string{{"SOCKS", "● працює"}, {"24 с тому", "IP", "—"}},
 		},
 		"both conflicts": {
 			func(s *session.State) {

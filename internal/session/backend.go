@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"net/netip"
 	"time"
 
 	"vpn-panel/internal/tunnel"
@@ -32,7 +33,7 @@ type tunnelBackend interface {
 	Start() (sshProcess, error)
 }
 
-// sshProcess is one started ssh. Stop and Check may take long.
+// sshProcess is one started ssh. Stop, Check and ExternalIP may take long.
 type sshProcess interface {
 	Events() <-chan tunnel.Event
 	DebugTail() []string
@@ -40,6 +41,7 @@ type sshProcess interface {
 	// Conflict reports whether a process other than this one listens on the port.
 	Conflict() (bool, error)
 	Check(context.Context) error
+	ExternalIP(context.Context) (netip.Addr, error)
 	Stop()
 }
 
@@ -63,3 +65,7 @@ type realProcess struct {
 func (p realProcess) Answer(prompt *tunnel.Prompt, answer string) { prompt.Answer(answer) }
 func (p realProcess) Conflict() (bool, error)                     { return p.tunnel.Conflict(p.Process) }
 func (p realProcess) Check(ctx context.Context) error             { return p.tunnel.Check(ctx, p.Process) }
+
+func (p realProcess) ExternalIP(ctx context.Context) (netip.Addr, error) {
+	return p.tunnel.ExternalIP(ctx, p.Process)
+}

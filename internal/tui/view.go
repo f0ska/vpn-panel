@@ -167,8 +167,19 @@ func (m *model) connectionLines(width int) []string {
 		socksFields = append(socksFields, field{"Повтор", left[0]})
 	}
 	socksFields = append(socksFields,
-		field{"Адреса", span{fmt.Sprintf("*:%d", m.socksPort), plain}},
-		field{"Перевірка", m.socksCheck()})
+		field{"Адреса", span{fmt.Sprintf("*:%d", m.socksPort), plain}})
+	socksLines := fields(socks, labelWidth, socksFields...)
+	// While the tunnel works, no countdown takes this row.
+	if state.Tunnel == session.TunnelWorking {
+		ip := span{}
+		if state.ExternalIP.IsValid() {
+			ip = span{state.ExternalIP.String(), plain}
+		}
+		// A long address starts further to the left than the other values.
+		ipLabelWidth := max(min(labelWidth, socks-lipgloss.Width(ip.text)), len("IP "))
+		socksLines = append(socksLines, fields(socks, ipLabelWidth, field{"IP", ip})...)
+	}
+	socksLines = append(socksLines, fields(socks, labelWidth, field{"Перевірка", m.socksCheck()})...)
 
 	return beside(dim.Render("│")+" ",
 		pad(vpn, connectionRows, append([]string{interfaces}, fields(vpn, labelWidth, vpnFields...)...)),
@@ -177,7 +188,7 @@ func (m *model) connectionLines(width int) []string {
 			field{"Адреса", span{strings.Join(state.Addresses, ", "), plain}},
 			field{"Handshake", handshake},
 			field{"Пінг", ping}),
-		pad(socks, connectionRows, fields(socks, labelWidth, socksFields...)))
+		pad(socks, connectionRows, socksLines))
 }
 
 func pad(width, rows int, lines []string) []string {

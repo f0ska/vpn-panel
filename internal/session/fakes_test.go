@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +47,7 @@ type world struct {
 
 	portTaken  bool
 	socksDead  bool
+	externalIP string
 	startFails bool
 	ssh        *fakeSSH
 }
@@ -56,7 +58,7 @@ func simulate(t *testing.T, prepare func(*world), body func(*world)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		w := &world{T: t, started: time.Now(), upFails: map[Interface]bool{},
-			vpnDead: map[Interface]bool{}, lost: make(chan struct{})}
+			vpnDead: map[Interface]bool{}, lost: make(chan struct{}), externalIP: "198.51.100.7"}
 		if prepare != nil {
 			prepare(w)
 		}
@@ -279,6 +281,12 @@ func (p *fakeSSH) Check(context.Context) error {
 		return errCheck
 	}
 	return nil
+}
+
+func (p *fakeSSH) ExternalIP(context.Context) (netip.Addr, error) {
+	p.w.mu.Lock()
+	defer p.w.mu.Unlock()
+	return netip.ParseAddr(p.w.externalIP)
 }
 
 // stopTime is how long the simulated ssh takes to end.

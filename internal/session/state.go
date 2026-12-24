@@ -1,6 +1,7 @@
 package session
 
 import (
+	"net/netip"
 	"slices"
 	"time"
 
@@ -88,6 +89,9 @@ type State struct {
 
 	Tunnel     TunnelStatus
 	SOCKSCheck CheckStatus
+	// ExternalIP is the address other hosts see behind the proxy. It is known at
+	// most while Tunnel is TunnelWorking.
+	ExternalIP netip.Addr
 	// TunnelRetryAt is when the next automatic restart is due; zero without a countdown.
 	TunnelRetryAt time.Time
 	SOCKSConflict bool
@@ -177,6 +181,9 @@ func (s *Session) snapshot() State {
 		Addresses:       s.vpn.facts.addresses,
 		DNS:             s.vpn.facts.dns,
 		Traffic:         s.vpn.traffic.snapshot(),
+	}
+	if state.Tunnel == TunnelWorking {
+		state.ExternalIP = s.socks.process.externalIP
 	}
 	if s.vpn.linkGone {
 		state.Active, state.SessionStart = "", time.Time{}
