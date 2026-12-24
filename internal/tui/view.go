@@ -135,13 +135,15 @@ func (m *model) connectionLines(width int) []string {
 	const (
 		labelWidth = 10
 		gaps       = 4
-		// The columns fit every state and every IPv4 endpoint at minWidth.
-		vpnWidth, peerWidth, socksWidth = 21, 31, 20
+		// minPeer fits every IPv4 endpoint. The rest of minWidth fits every state
+		// in the other columns.
+		minPeer = 31
 	)
-	extra := width - gaps - vpnWidth - peerWidth - socksWidth
-	vpn := vpnWidth + extra/4
-	peer := peerWidth + extra/2
-	socks := width - gaps - vpn - peer
+	// The columns are equal unless that is too narrow for the middle one. Spare
+	// cells go to the first two, because the frame adds one to the last.
+	peer := max((width-gaps+1)/3, minPeer)
+	vpn := (width - gaps - peer + 1) / 2
+	socks := width - gaps - peer - vpn
 
 	state := &m.state
 	vpnFields := []field{{"WireGuard", m.vpnState()}}

@@ -238,6 +238,27 @@ func TestInterfaces(t *testing.T) {
 	})
 }
 
+func TestConnectionColumns(t *testing.T) {
+	for width, want := range map[int][]int{
+		80:  {21, 31, 20}, // The middle one needs its width for IPv4 endpoints.
+		100: {31, 31, 30},
+		101: {31, 31, 31},
+		130: {41, 41, 40},
+		200: {64, 64, 64},
+	} {
+		line := newTestScreen(t, workingState(), width, 24).lines()[2]
+		columns := strings.Split(strings.Trim(line, "│"), "│")
+		var got []int
+		for _, column := range columns {
+			got = append(got, len([]rune(column))-1) // Without the space before it.
+		}
+		got[len(got)-1]-- // Nor the one before the frame.
+		if !slices.Equal(got, want) {
+			t.Errorf("%d columns: widths %v, want %v", width, got, want)
+		}
+	}
+}
+
 func TestLogNeverShrinksWhenHeightGrows(t *testing.T) {
 	prompt := workingState()
 	prompt.Prompt = &session.Prompt{ID: 1, Text: "Password:"}
