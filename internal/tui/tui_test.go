@@ -128,7 +128,6 @@ func TestLayout(t *testing.T) {
 	measure := func(width, height int) (entries, graphWidth int) {
 		s := newTestScreen(t, workingState(), width, height)
 		for _, parts := range [][]string{
-			{"vpn", "автоматичне відновлення ● увімкнено"},
 			{"1 wg0", "2 wg1", "Endpoint", "255.255.255.255:51820", "SOCKS", "● працює"},
 			{"WireGuard", "● активний", "192.0.2.224/32", "*:8888"},
 			{"Сесія", "02:18:43", "24 с тому", "203.100.113.142"},
@@ -161,7 +160,7 @@ func TestLayout(t *testing.T) {
 	}
 
 	entries, graphWidth := measure(80, 24)
-	if entries < 4 {
+	if entries < 5 {
 		t.Errorf("%d log entries at the minimum size", entries)
 	}
 	if _, wider := measure(140, 24); wider != graphWidth+60 {
@@ -201,8 +200,8 @@ func TestInterfaces(t *testing.T) {
 				"connected": connected,
 				"first":     newUnconnectedScreen(t, test.interfaces, test.width, 24).lines(),
 			} {
-				if !strings.HasPrefix(lines[2], "│ "+test.pane) {
-					t.Errorf("%s frame: pane %q, want %q", frame, lines[2], test.pane)
+				if !strings.HasPrefix(lines[1], "│ "+test.pane) {
+					t.Errorf("%s frame: pane %q, want %q", frame, lines[1], test.pane)
 				}
 				last := lines[len(lines)-1]
 				if !strings.HasPrefix(last, test.footer) || !strings.Contains(last, "R Перезапуск") || !strings.Contains(last, "Q Вихід") {
@@ -216,7 +215,7 @@ func TestInterfaces(t *testing.T) {
 			}
 			for i := range usual[:len(usual)-1] {
 				got, want := connected[i], usual[i]
-				if i == 2 {
+				if i == 1 {
 					got, want = afterOptions(got), afterOptions(want)
 				}
 				if got != want {
@@ -246,7 +245,7 @@ func TestConnectionColumns(t *testing.T) {
 		130: {41, 41, 40},
 		200: {64, 64, 64},
 	} {
-		line := newTestScreen(t, workingState(), width, 24).lines()[2]
+		line := newTestScreen(t, workingState(), width, 24).lines()[1]
 		columns := strings.Split(strings.Trim(line, "│"), "│")
 		var got []int
 		for _, column := range columns {

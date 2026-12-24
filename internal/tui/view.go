@@ -41,8 +41,7 @@ func (m *model) lines() []string {
 	if m.width < minWidth || m.height < minHeight {
 		return m.smallScreen()
 	}
-	lines := []string{m.topLine()}
-	lines = append(lines, m.conflictLines()...)
+	lines := m.conflictLines()
 	lines = append(lines, frame("Підключення", m.width, m.connectionLines(m.width-frameWidth))...)
 
 	const footer = 1
@@ -87,11 +86,6 @@ func (m *model) smallScreen() []string {
 		lines = append(lines, row(m.width))
 	}
 	return lines[len(lines)-m.height:]
-}
-
-func (m *model) topLine() string {
-	return " " + spread(m.width-2, []span{{"vpn", bold}},
-		[]span{{"автоматичне відновлення ", dim}, {"● увімкнено", green}}) + " "
 }
 
 func (m *model) conflictLines() []string {
@@ -487,24 +481,19 @@ func (m *model) footer() string {
 	if m.closing() {
 		return row(m.width, span{" ○ Завершення роботи: зупиняю тунель і WireGuard…", yellow})
 	}
-	status := []span{{"● моніторинг ", dim}}
 	var keys []span
 	if m.state.Prompt == nil {
 		keys = []span{{" ", plain}}
 		for i, name := range interfaceTexts(m.interfaces) {
 			keys = append(keys, span{interfaceKey(i), key}, span{" " + name + "  ", plain})
 		}
-		// Long names displace the status, which never changes, and part of a
-		// label. Three names of the greatest length then fit into minWidth.
+		// Long names displace a part of a label. Three names of the greatest
+		// length then fit into minWidth.
 		restart := " Перезапуск SOCKS  "
 		others := func() []span {
 			return []span{{"R", key}, {restart, plain}, {"Q", key}, {" Вихід", plain}}
 		}
-		free := m.width - spansWidth(keys)
-		if spansWidth(others())+spansWidth(status) >= free {
-			status = nil
-		}
-		if spansWidth(others()) > free {
+		if spansWidth(keys)+spansWidth(others()) > m.width {
 			restart = " Перезапуск  "
 		}
 		keys = append(keys, others()...)
@@ -516,5 +505,5 @@ func (m *model) footer() string {
 			keys[0].text = " Esc"
 		}
 	}
-	return spread(m.width, keys, status)
+	return row(m.width, keys...)
 }
